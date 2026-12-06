@@ -101,20 +101,12 @@ class VisionTransformer(nn.Module):
             for i in range(depth)])
         self.norm = norm_layer(embed_dim)
 
-        # ------ 这里不直接创建 LoRA / Adapter ------
-        # 由外部脚本（比如你的 main 那个）通过
-        #   encoder.adapters = nn.ModuleDict({...})
-        #   encoder.adapter_layers = [...]
-        # 来注入模块；这里只负责在 forward 里调用 x + adapter(x)。
-
-        # ------ 初始化权重 ------
         if self.pos_embed is not None:
             self._init_pos_embed(self.pos_embed.data)
         self.init_std = init_std
         self.apply(self._init_weights)
         self._rescale_blocks()
 
-    # ----------------- 权重 & 位置编码 -----------------
     def _init_pos_embed(self, pos_embed):
         embed_dim = pos_embed.size(-1)
         grid_size = self.input_size // self.patch_size
@@ -156,7 +148,6 @@ class VisionTransformer(nn.Module):
             rescale(layer.attn.proj.weight.data, layer_id + 1)
             rescale(layer.mlp.fc2.weight.data, layer_id + 1)
 
-    # ----------------- 其它接口 -----------------
     def get_num_layers(self):
         return len(self.blocks)
 
@@ -202,13 +193,7 @@ class VisionTransformer(nn.Module):
                 break
             x = blk(x, mask=masks)
 
-            # ====== 关键：block 级别的 x + LoRA(x) 残差 ======
-            # 这里假设外部会给 self.adapters 和 self.adapter_layers：
-            #   - self.adapters: ModuleDict 或 ModuleList
-            #   - 每个元素是一个 Adapter/LoRA 模块：adapter(x) -> Δx
-            # 我们在这里做 x = x + adapter_i(x)
             if hasattr(self, "adapters") and self.adapters is not None:
-                # 兼容 ModuleDict(str(i)) 和 ModuleList[i] 两种写法
                 if isinstance(self.adapters, nn.ModuleDict):
                     key = str(i)
                     if key in self.adapters:
@@ -216,7 +201,6 @@ class VisionTransformer(nn.Module):
                 elif isinstance(self.adapters, nn.ModuleList):
                     if i < len(self.adapters):
                         x = x + self.adapters[i](x)
-            # =============================================
 
             if self.out_layers is not None and i in self.out_layers:
                 outs.append(self.norm(x))
@@ -229,7 +213,6 @@ class VisionTransformer(nn.Module):
 
         return x
 
-    # ----------------- 位置编码插值 -----------------
     def interpolate_pos_encoding(self, x, pos_embed):
 
         _, N, dim = pos_embed.shape
@@ -282,7 +265,6 @@ class VisionTransformer(nn.Module):
             return pos_embed
 
 
-# ----------------- 工厂函数 -----------------
 def vit_tiny(patch_size=16, **kwargs):
     model = VisionTransformer(
         patch_size=patch_size, embed_dim=192, depth=12, num_heads=3, mlp_ratio=4,

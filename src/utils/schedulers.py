@@ -9,16 +9,7 @@ import math
 
 
 class WarmupCosineSchedule(object):
-    """
-    Warmup + Cosine LR schedule that PRESERVES per-param_group LR differences.
-
-    原版会把所有 param_group 的 lr 都写成同一个 new_lr，导致 adapter_lr 失效。
-    这个版本会：
-      1) 在 __init__ 里记录每个 param_group 的 initial_lr（即各组的“基准lr”）
-      2) step() 里计算一个“参考lr(ref_new_lr)”的 warmup+cosine 值
-      3) 用 scale = ref_new_lr / ref_lr 去缩放每组： group_lr = initial_lr * scale
-    这样 adapter group 和 classifier group 的 lr 会一直不一致（比例保持）。
-    """
+    """Warmup + Cosine LR schedule that preserves per-param_group LR differences."""
 
     def __init__(
         self,
@@ -43,9 +34,8 @@ class WarmupCosineSchedule(object):
         default_lr = optimizer.defaults.get("lr", self.ref_lr)
         self.base_lrs = []
         for g in self.optimizer.param_groups:
-            # 优先用已有的 initial_lr（比如从 checkpoint 恢复时）
             base = g.get("initial_lr", g.get("lr", default_lr))
-            g["initial_lr"] = float(base)  # 写回去，便于保存/恢复
+            g["initial_lr"] = float(base)
             self.base_lrs.append(float(base))
 
     def step(self):
