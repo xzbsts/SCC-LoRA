@@ -120,8 +120,6 @@ python eval.py --config configs/scc_lora.yaml \
   --checkpoint weights/SCC-LoRA.pth --split external
 ```
 
-The script uses labels from the selected split to choose a threshold for each finding based on F1. It saves `metrics.json` in `runs/eval-internal/` or `runs/eval-external/`.
-
 ---
 
 ## Citation
