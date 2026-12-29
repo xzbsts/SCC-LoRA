@@ -12,13 +12,40 @@ def _f1_counts(true_positives, predicted_positives, positives):
     return precision, recall, f1
 
 
-def optimize_threshold_by_f1(y_true, y_score):
-    """Reuse the quantile search and tie order from the original confidence.py."""
+def _paper_threshold(truth, scores):
+    """Select the score at the first maximum of the paper's positive-F1 rank scan."""
+    positives = int(truth.sum())
+    if not positives:
+        return np.nextafter(scores.max(), np.inf)
+
+    # Match the original evaluator's sort and rank order, including tied scores.
+    # The final >= comparison includes all samples tied at the chosen score.
+    order = np.argsort(-scores)
+    tp = np.cumsum(truth[order])
+    precision = tp / np.arange(1, scores.size + 1)
+    recall = tp / positives
+    denom = precision + recall
+    f1 = np.divide(2 * precision * recall, denom, out=np.zeros_like(denom), where=denom > 0)
+    return scores[order[np.argmax(f1)]]
+
+
+def optimize_threshold_by_f1(y_true, y_score, search="paper"):
+    """Select a threshold using positive-class F1, then score the resulting predictions."""
     truth = np.asarray(y_true, dtype=bool)
     scores = np.asarray(y_score, dtype=np.float64)
-    candidates = np.unique(scores)
-    if not candidates.size:
+    if not scores.size:
         raise ValueError("Threshold search requires at least one score.")
+    if search == "paper":
+        threshold = _paper_threshold(truth, scores)
+        predicted = scores >= threshold
+        precision, recall, f1 = _f1_counts(
+            int(np.count_nonzero(predicted & truth)), int(predicted.sum()), int(truth.sum())
+        )
+        return {"threshold": float(threshold), "precision": precision, "recall": recall, "f1": f1}
+    if search != "quantile":
+        raise ValueError(f"Unknown threshold search: {search}")
+
+    candidates = np.unique(scores)
     if candidates.size > MAX_THRESHOLD_CANDIDATES:
         quantiles = np.linspace(0.0, 1.0, MAX_THRESHOLD_CANDIDATES)
         candidates = np.unique(np.quantile(scores, quantiles))
@@ -56,9 +83,9 @@ def optimize_threshold_by_f1(y_true, y_score):
     return best
 
 
-def fit_thresholds(probabilities, targets, labels):
+def fit_thresholds(probabilities, targets, labels, search="paper"):
     return {
-        name: optimize_threshold_by_f1(targets[:, column], probabilities[:, column])["threshold"]
+        name: optimize_threshold_by_f1(targets[:, column], probabilities[:, column], search)["threshold"]
         for column, name in enumerate(labels)
     }
 
@@ -87,41 +114,31 @@ def compute_metrics(probabilities, targets, labels, thresholds):
     predictions = probabilities.astype(np.float64) >= np.array([thresholds[k] for k in labels])
     targets = targets.astype(bool)
     per_class = {}
+    weighted_f1_by_class = np.zeros(len(labels))
     for column, name in enumerate(labels):
         y = targets[:, column]
         score = probabilities[:, column]
         pred = predictions[:, column]
-        row = dict.fromkeys(("auroc", "ap", "f1", "weighted_f1", "precision", "recall"), 0.0)
+        row = dict.fromkeys(("auroc", "ap", "precision", "recall"), 0.0)
         row["accuracy"] = float(np.mean(y == pred))
         positives = int(y.sum())
         if 0 < positives < y.size:
             row["auroc"], row["ap"] = _ranking_metrics(score, y)
-            row["precision"], row["recall"], row["f1"] = _f1_counts(
+            row["precision"], row["recall"], positive_f1 = _f1_counts(
                 int(np.count_nonzero(y & pred)), int(pred.sum()), positives,
             )
-            row["weighted_f1"] = (
-                positives * row["f1"] + (y.size - positives) * _binary_f1(~y, ~pred)
+            # Weight both outcomes within each finding, then average across findings.
+            weighted_f1_by_class[column] = (
+                positives * positive_f1 + (y.size - positives) * _binary_f1(~y, ~pred)
             ) / y.size
         per_class[name] = row
 
     result = {
         f"macro_{metric}": float(np.mean([row[metric] for row in per_class.values()]))
-        for metric in ("auroc", "ap", "f1", "precision", "recall", "accuracy")
+        for metric in ("auroc", "ap", "precision", "recall", "accuracy")
     }
-    support = targets.sum(axis=0)
-    class_f1 = [_binary_f1(targets[:, i], predictions[:, i]) for i in range(len(labels))]
-    # A multilabel report weights each label's F1 by its number of positives.
-    # Preserve the original binary vector behavior for a one-column report.
-    if len(labels) == 1:
-        positives = int(support[0])
-        negatives = len(targets) - positives
-        weighted_f1 = (positives * class_f1[0] + negatives * _binary_f1(~targets, ~predictions)) / len(targets)
-    else:
-        weighted_f1 = float(np.average(class_f1, weights=support)) if support.sum() else 0.0
     result.update(
-        mean_per_class_weighted_f1=float(np.mean([row["weighted_f1"] for row in per_class.values()])),
-        micro_f1=_binary_f1(targets, predictions),
-        weighted_f1=weighted_f1,
+        weighted_f1=float(weighted_f1_by_class.mean()),
         micro_accuracy=float(np.mean(targets == predictions)),
         subset_accuracy=float(np.mean(np.all(targets == predictions, axis=1))),
         hamming_loss=float(np.mean(targets != predictions)),

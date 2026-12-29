@@ -24,3 +24,6 @@ __pycache__/
 *.nii.gz
 
 /configs/local*.yaml
+
+/CameraReady.pdf
+/arxiv.pdf

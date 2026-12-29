@@ -22,6 +22,6 @@ def main(argv=None):
         loader = make_loader(config, args.split, device, rank, world_size)
         predictions = predict(model, loader, config, device)
         if rank == 0:
-            metrics = assess(predictions, config["labels"], args.split)
+            metrics = assess(predictions, config["labels"], args.split, args.threshold_search)
             report(metrics)
             write_json(output / "metrics.json", metrics)

@@ -17,9 +17,10 @@ lora:
   segment_alpha: 64
 
 data:
-  train_csv: data/ct-rate/train.csv
-  internal_csv: data/ct-rate/val.csv
-  external_csv: data/rad-chest/test.csv
+  train_csv: data/ct-rate/train/dataset.csv
+  val_csv: data/ct-rate/val/dataset.csv
+  internal_csv: data/ct-rate/test/dataset.csv
+  external_csv: data/rad-chest/test/dataset.csv
   frames_per_clip: 16
   num_segments: 8
   frame_step: 1

@@ -42,11 +42,10 @@ class AttentivePooler(nn.Module):
     def __init__(self, dim, heads):
         super().__init__()
         self.query_tokens = nn.Parameter(torch.zeros(1, 1, dim))
+        # Keep the original projection parameters for checkpoint compatibility and parameter counts.
         self.cross_attention_block = CrossAttentionBlock(dim=dim, num_heads=heads, qkv_bias=True)
         trunc_normal_(self.query_tokens, std=0.02)
         self.apply(self._init_weights)
-        # CrossAttention.forward bypasses this projection. Keep its weights for legacy checkpoints.
-        self.cross_attention_block.xattn.proj.requires_grad_(False)
         with torch.no_grad():
             self.cross_attention_block.mlp.fc2.weight.div_(math.sqrt(2.0))
 

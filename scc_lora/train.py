@@ -73,13 +73,13 @@ def train_epoch(model, loader, optimizer, schedule, wd_schedule, config, device)
     return (totals[0] / totals[1]).item()
 
 
-def run_train(model, config, device, rank, world_size, output):
+def run_train(model, config, device, rank, world_size, output, threshold_search="paper"):
     options = config["optimization"]
     epochs = options["epochs"]
     if epochs < 1:
         raise ValueError("Training requires at least one epoch.")
     training_loader = make_loader(config, "train", device, rank, world_size)
-    validation_loader = make_loader(config, "internal", device, rank, world_size)
+    validation_loader = make_loader(config, "val", device, rank, world_size)
     if rank == 0:
         print(f"Training on {len(training_loader.dataset)} scans for {epochs} epochs "
               f"with {len(config['labels'])} labels.", flush=True)
@@ -94,7 +94,12 @@ def run_train(model, config, device, rank, world_size, output):
     )
     wrapped = model
     if world_size > 1:
-        wrapped = DistributedDataParallel(model, device_ids=[device.index] if device.type == "cuda" else None)
+        # The pooler's legacy output projection is unused in every forward pass.
+        wrapped = DistributedDataParallel(
+            model,
+            device_ids=[device.index] if device.type == "cuda" else None,
+            static_graph=True,
+        )
 
     best_auroc, history = float("-inf"), []
     for epoch in range(1, epochs + 1):
@@ -103,7 +108,7 @@ def run_train(model, config, device, rank, world_size, output):
         loss = train_epoch(wrapped, training_loader, optimizer, schedule, wd_schedule, config, device)
         predictions = predict(model, validation_loader, config, device)
         if rank == 0:
-            metrics = assess(predictions, config["labels"], "internal")
+            metrics = assess(predictions, config["labels"], "val", threshold_search)
             print(f"Epoch {epoch}/{epochs} training loss={loss:.4f}")
             report(metrics)
             history.append({"epoch": epoch, "train_loss": loss, **metrics})
@@ -123,4 +128,4 @@ def main(argv=None):
     output = args.output_dir or Path("runs/train")
     with run_context(config, args.device, output) as (device, rank, world_size):
         model = build_model(config, device)
-        run_train(model, config, device, rank, world_size, output)
+        run_train(model, config, device, rank, world_size, output, args.threshold_search)

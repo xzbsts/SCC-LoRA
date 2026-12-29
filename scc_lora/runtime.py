@@ -10,7 +10,8 @@ import torch
 import torch.distributed as dist
 from torch.utils.data import DataLoader, DistributedSampler, Subset
 
-from .data import CTVideoDataset, LEGACY_CT_RATE_LABELS, MOSAIC, read_training_labels
+from .data import CTVideoDataset, read_training_labels
+from .labels import LEGACY_CT_RATE_LABELS, MOSAIC
 from .metrics import compute_metrics, fit_thresholds
 from .model import strip_prefixes
 
@@ -19,6 +20,8 @@ def runtime_parser(description):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--config", type=Path, default=Path("configs/scc_lora.yaml"))
     parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--threshold-search", choices=("paper", "quantile"), default="paper",
+                        help="Select per-finding thresholds using the paper's rank scan or 100 quantiles.")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     return parser
 
@@ -81,9 +84,17 @@ def resolve_labels(config, checkpoint=None):
 
 
 def make_loader(config, split, device, rank, world_size):
+    data = config["data"]
+    manifest = data.get(f"{split}_csv")
+    if not manifest:
+        raise ValueError(f"Set data.{split}_csv to the CSV manifest for the {split} split.")
+    if split in ("val", "internal") and data.get("val_csv") and data.get("internal_csv"):
+        if Path(data["val_csv"]).resolve() == Path(data["internal_csv"]).resolve():
+            raise ValueError("Use separate CT-RATE manifests for data.val_csv and data.internal_csv.")
+
     training = split == "train"
     dataset = CTVideoDataset(
-        config["data"][f"{split}_csv"], config, training=training,
+        manifest, config, training=training,
         excluded=(MOSAIC,) if split == "external" else (),
     )
     sampler = None
@@ -91,12 +102,15 @@ def make_loader(config, split, device, rank, world_size):
         if training:
             sampler = DistributedSampler(dataset, world_size, rank, seed=config.get("seed", 0))
         else:
-            # Shard by index without the duplicates used to pad DistributedSampler.
-            dataset = Subset(dataset, range(rank, len(dataset), world_size))
+            # Gathering contiguous shards in rank order preserves the single-GPU
+            # sample order, which matters for tied scores in the paper's F1 scan.
+            start = len(dataset) * rank // world_size
+            end = len(dataset) * (rank + 1) // world_size
+            dataset = Subset(dataset, range(start, end))
     return DataLoader(
         dataset,
-        batch_size=config["data"]["batch_size"],
-        num_workers=config["data"].get("workers", 3),
+        batch_size=data["batch_size"],
+        num_workers=data.get("workers", 3),
         pin_memory=device.type == "cuda",
         shuffle=training and sampler is None,
         sampler=sampler,
@@ -134,17 +148,17 @@ def predict(model, loader, config, device):
     return np.concatenate(scores), np.concatenate(truths)
 
 
-def assess(predictions, labels, split):
+def assess(predictions, labels, split, threshold_search="paper"):
     probabilities, targets = predictions
     kept = [index for index, label in enumerate(labels) if not (split == "external" and label == MOSAIC)]
     probabilities, targets = probabilities[:, kept], targets[:, kept]
     labels = [labels[index] for index in kept]
     if not np.isfinite(probabilities).all():
         raise FloatingPointError("Evaluation produced non-finite probabilities.")
-    thresholds = fit_thresholds(probabilities, targets, labels)
+    thresholds = fit_thresholds(probabilities, targets, labels, search=threshold_search)
     metrics = compute_metrics(probabilities, targets, labels, thresholds)
     return {"split": split, "samples": len(targets), "classes": len(labels),
-            "threshold_source": f"fitted on {split}", **metrics}
+            "threshold_source": f"fitted on {split}", "threshold_search": threshold_search, **metrics}
 
 
 def write_json(path, value):
@@ -153,5 +167,6 @@ def write_json(path, value):
 
 def report(metrics):
     print(f"{metrics['split']} ({metrics['samples']} scans, {metrics['classes']} classes) "
-          f"Macro AUROC={metrics['macro_auroc']:.4f} "
-          f"Macro AP={metrics['macro_ap']:.4f} Macro F1={metrics['macro_f1']:.4f}")
+          f"Macro AUROC={metrics['macro_auroc']:.4f} ACC={metrics['macro_accuracy']:.4f} "
+          f"F1={metrics['weighted_f1']:.4f} Precision={metrics['macro_precision']:.4f} "
+          f"Macro AP={metrics['macro_ap']:.4f}")
